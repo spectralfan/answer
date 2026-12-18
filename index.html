@@ -1,0 +1,149 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>答卷助手</title>
+<style>
+body{max-width:940px;margin:5vh auto;padding:16px;background:#f4f6fb;color:#162943;font:16px/1.7 system-ui}section{background:white;border:1px solid #dde4ef;padding:24px;border-radius:16px;margin:18px 0}button,input,select,textarea{font:inherit;padding:8px;border:1px solid #ccd6e3;border-radius:8px;background:white;color:inherit;margin:4px;max-width:95%}button{cursor:pointer}button:hover{background:#e9f3ff}.primary,button.primary:hover{background:#126659;color:white}textarea,progress{width:98%;accent-color:#126659}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}small,#status{color:#126659}#msg{color:#973c14}h2{margin:4px 0}
+</style>
+<small>本地答题工作台 / DeepSeek</small><h2>导入参赛包</h2>
+<section>题目 <input id="questions" type=file><br>模板 <input id="template" type=file><br>
+<button class="primary" id="load">打开题包</button><span id="notice"></span></section>
+<main hidden id="desk"><h2 id="pkg"></h2><label>选手名称 <input id="who" placeholder="填写参赛名称"></label><span id="status"></span>
+<div><button class="primary" id="ai">DeepSeek 复核不可转换项</button><small>仅发送本地规则标记的空题，按 API 用量计费。其他题手动填写。</small><pre id="log"></pre></div><progress id="bar"></progress>
+<section>
+<button id="prev">上一题</button><select id="pick"></select><button id="next">下一题</button><button id="skip">下一道空题</button>
+<pre id="question"></pre>
+<textarea id="answer" rows=4 placeholder="输入一条最终答案，自动保存"></textarea>
+<button id="no">本题无法转换</button>
+<div id="hint"></div></section>
+<button id="merge">合并已有答案（只补空题）</button><input id="part" hidden type="file" accept=".json,.txt"><button id="draft">备份草稿</button><button id="restore">恢复 JSON</button><input type=file hidden id="file" accept=".json,.txt">
+<button id="check">检查答卷</button><button class="primary" id="out">导出答案.json</button>
+<div id="msg" role="alert"></div>
+<p>重新打开相同题包可继续填写。进度保存在当前浏览器，换设备前请备份草稿。恢复会替换当前进度。仅检查文件结构和常见格式问题，不执行查询或判断得分。</p>
+</main><script src="/rules.js"></script><script>
+let q,a,ids,key,d,i=0
+const fixed='该需求不能直接转换为FOFA搜索语句'
+function validate(d,final=false){
+ if(d?.参赛包编号!==a.参赛包编号||typeof d.选手名称!=='string'||!Array.isArray(d.答案)||d.答案.length!==ids.length)throw Error('包编号、名称字段或题数不符')
+ const map=new Map(d.答案.map(x=>[x.题号,x.查询语句]))
+ if(map.size!==ids.length||ids.some(id=>typeof map.get(id)!=='string'))throw Error('题号重复、缺失、未知或答案类型错误')
+ const result={选手名称:d.选手名称.trim(),参赛包编号:a.参赛包编号,答案:ids.map(id=>({题号:id,查询语句:map.get(id).trim()}))}
+ if(final){
+ const bad=result.答案.filter(x=>!x.查询语句||/[\r\n`]/.test(x.查询语句)||x.查询语句.startsWith(fixed)&&x.查询语句!==fixed)
+ if(bad.length)throw Error('空题或格式异常共 '+bad.length+' 题，首题 '+bad[0].题号)
+ if(!result.选手名称)throw Error('请填写选手名称')
+ if(new Blob([JSON.stringify(result,null,2)]).size>8000000)throw Error('文件超过 8 MB')
+ }
+ return result
+}
+const $=id=>document.getElementById(id)
+
+function save(){
+ const count=d.答案.filter(x=>x.查询语句.trim()).length
+ $('bar').max=q.length;$('bar').value=count
+ $('status').textContent=count+' / '+q.length+' 已填'
+ d.答案.forEach((x,j)=>$('pick').options[j].text=(x.查询语句.trim()?'✓ ':'○ ')+x.题号)
+ $('msg').textContent=''
+ try{localStorage.setItem(key,JSON.stringify({d,i}));$('status').textContent+=' · 已保存'}catch{$('msg').textContent='浏览器存储不可用，请备份草稿'}
+}
+function show(n){
+ i=(n+q.length)%q.length
+ $('pick').selectedIndex=i;$('question').textContent=q[i].自然语言输入
+ $('answer').value=d.答案[i].查询语句;$('who').value=d.选手名称
+ $('hint').textContent=reason(q[i].自然语言输入)
+ save()
+}
+$('pick').onchange=e=>show(e.target.selectedIndex)
+$('prev').onclick=()=>show(i-1);$('next').onclick=()=>show(i+1)
+$('skip').onclick=()=>{for(let j=1;j<=q.length;j++)if(!d.答案[(i+j)%q.length].查询语句.trim())return show(i+j);$('msg').textContent='所有题目均已填写'}
+$('who').oninput=e=>{d.选手名称=e.target.value;save()}
+$('answer').oninput=e=>{d.答案[i].查询语句=e.target.value;save()}
+$('no').onclick=()=>{d.答案[i].查询语句=fixed;show(i)}
+function download(obj,name){
+ const el=document.createElement('a');el.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));el.download=name;el.click();setTimeout(()=>URL.revokeObjectURL(el.href),5000)
+}
+$('draft').onclick=()=>download({d,i},'答卷草稿.json')
+$('restore').onclick=()=>$('file').click()
+
+function merge(obj){
+ const v=obj.d??obj
+ if(v?.参赛包编号!==a.参赛包编号||!Array.isArray(v.答案))throw Error('参赛包编号或答案格式错误')
+ const rows=new Map()
+ for(const x of v.答案){
+ if(!ids.includes(x?.题号)||rows.has(x.题号)||typeof x.查询语句!=='string'||/[\r\n\x60]/.test(x.查询语句.trim()))throw Error('题号或答案错误，未合并')
+ rows.set(x.题号,x.查询语句.trim())
+ }
+ let count=0,conflict=0
+ for(const x of d.答案){
+ const value=rows.get(x.题号)
+ if(!value)continue
+ if(!x.查询语句.trim()){x.查询语句=value;count++}
+ else if(value!==x.查询语句.trim())conflict++
+ }
+ show(i)
+ $('msg').textContent='已补 '+count+' 题，保留本地冲突答案 '+conflict+' 题'
+}
+$('merge').onclick=()=>$('part').click()
+$('part').onchange=async e=>{
+ try{const f=e.target.files[0];if(f){if(f.size>8000000)throw Error('文件过大');merge(JSON.parse(await f.text()))}}
+ catch(err){$('msg').textContent=err.message}finally{e.target.value=''}
+}
+function resume(obj){
+ const data=validate(obj.d??obj)
+ d=data;show(Number.isInteger(obj.i)&&obj.i>=0&&obj.i<q.length?obj.i:0)
+}
+$('file').onchange=async e=>{
+ try{const f=e.target.files[0];if(f&&confirm('用文件替换当前进度？'))resume(JSON.parse(await f.text()))}catch(err){$('msg').textContent=err.message}finally{e.target.value=''}
+}
+for(const id of ['check','out'])$(id).onclick=()=>{try{const result=validate(d,true);$('msg').textContent='格式检查通过';if(id==='out')download(result,'答案.json')}catch(err){$('msg').textContent=err.message}}
+
+function openPack(questions,template){
+ if(!Array.isArray(questions)||!questions.length||questions.some(x=>typeof x?.题号!=='string'||!x.题号.trim()||typeof x.自然语言输入!=='string'||!x.自然语言输入.trim()))throw Error('题目格式错误')
+ if(typeof template?.参赛包编号!=='string'||!template.参赛包编号.trim())throw Error('缺少参赛包编号')
+ const prev=[q,a,ids,key]
+ q=questions;a=template;ids=q.map(x=>x.题号);key='answer-v3:'+a.参赛包编号
+ let initial
+ try{
+ if(new Set(ids).size!==ids.length)throw Error('题号重复')
+ initial=validate(a)
+ }catch(err){[q,a,ids,key]=prev;throw err}
+ $('desk').hidden=false;$('pkg').textContent=a.参赛包编号
+ $('pick').replaceChildren();ids.forEach(id=>$('pick').add(new Option(id)))
+ $('log').textContent=''
+ let raw
+ try{raw=localStorage.getItem(key)}catch{}
+ if(raw){
+ try{resume(JSON.parse(raw));return}catch{key+=':recovery';$('notice').textContent='旧缓存不兼容，已保留原缓存'}
+ }
+ d=initial;show(0)
+}
+$('load').onclick=async()=>{
+ $('notice').textContent=''
+ try{
+ const read=async id=>{
+ const f=$(id).files[0]
+ if(!f||f.size>8000000)throw Error('请选择两个不超过 8 MB 的文件')
+ return JSON.parse(await f.text())
+ }
+ openPack(await read('questions'),await read('template'))
+ }catch(e){$('notice').textContent=e.message}
+}
+$('ai').onclick=async()=>{
+ const btn=$('ai'),log=$('log')
+ btn.disabled=true;log.textContent=''
+ try{
+ for(let n=1;n<=q.length;n++){
+ const input=q[n-1].自然语言输入;if(!reason(input))continue
+ const paper=d,row=d.答案[n-1]
+ if(row.查询语句.trim())continue
+ btn.textContent='正在判断第 '+n+' 题'
+ const r=await (await fetch('/judge',{method:'POST',body:input})).json()
+ if(d!==paper)break
+ if(r.error)throw Error(r.error)
+ const fill=r.invalid===true&&!row.查询语句.trim()
+ if(fill){row.查询语句=fixed;if(i===n-1)$('answer').value=fixed;save()}
+ log.textContent+=n+' '+(fill?'已填':'保留原状')+' · '+r.reason+'\n'
+ }
+ if(!log.textContent)log.textContent='没有待复核的空题，未请求模型。'
+ }catch(e){log.textContent+='已暂停，重试将跳过已填题。'+e.message}
+ finally{btn.disabled=false;btn.textContent='DeepSeek 复核不可转换项'}
+}
+</script>
+
