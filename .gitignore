@@ -1,0 +1,9 @@
+*
+!.gitignore
+!README.md
+!*.cjs
+!*.js
+!index.html
+!start.cmd
+!package.json
+!*.css
